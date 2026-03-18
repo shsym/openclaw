@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { OpenClawPluginApi } from "openclaw/plugin-sdk/pie-prompt-tracer";
+import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import { parseSections, computeTierBreakdown } from "./section-parser.js";
 import { appendTraceEntry } from "./trace-writer.js";
 
