@@ -1,0 +1,10 @@
+{
+  "id": "pie-prompt-tracer",
+  "name": "Pie Prompt Tracer",
+  "description": "Traces LLM prompt structure for Pie prefix cache analysis.",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  }
+}
