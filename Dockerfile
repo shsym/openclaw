@@ -80,6 +80,24 @@ RUN for dir in /app/extensions /app/.agent /app/.agents; do \
       fi; \
     done
 
+# Install type stubs for bundled extensions whose dependencies are not
+# opted-in via OPENCLAW_EXTENSIONS. These are needed for tsdown type-checking
+# during the build even though the extensions won't be loaded at runtime.
+# Use --no-lockfile since the frozen lockfile was already applied.
+RUN --mount=type=cache,id=openclaw-pnpm-store,target=/root/.local/share/pnpm/store,sharing=locked \
+    cp package.json package.json.orig && \
+    pnpm add -wD --no-lockfile \
+      @vector-im/matrix-bot-sdk \
+      @microsoft/agents-hosting \
+      nostr-tools \
+      zca-js \
+      google-auth-library \
+      @matrix-org/matrix-sdk-crypto-nodejs \
+    || echo "Warning: some extension type stubs could not be installed"
+# Restore original package.json so pnpm prune doesn't see the added dev deps
+# as lockfile mismatches. The type stubs remain in node_modules for the build.
+RUN cp package.json.orig package.json
+
 # A2UI bundle may fail under QEMU cross-compilation (e.g. building amd64
 # on Apple Silicon). CI builds natively per-arch so this is a no-op there.
 # Stub it so local cross-arch builds still succeed.
