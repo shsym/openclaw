@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import { parseSections, computeTierBreakdown } from "./section-parser.js";
-import { appendTraceEntry } from "./trace-writer.js";
+import { appendTraceEntry, storeSnapshot, storeFullPrompt } from "./trace-writer.js";
 
 type PreviousTurnState = {
   sectionHashes: Map<string, string>; // name -> hash
@@ -27,6 +27,18 @@ const plugin = {
       const systemPrompt = event.systemPrompt ?? event.prompt ?? "";
       const sections = parseSections(systemPrompt);
       const tierBreakdown = computeTierBreakdown(sections);
+
+      // Store full prompt and section content snapshots (deduplicated by hash)
+      const ts = new Date().toISOString();
+      storeFullPrompt(event.runId, systemPrompt);
+      for (const section of sections) {
+        storeSnapshot(section.contentHash, {
+          name: section.name,
+          tier: section.tier,
+          content: section.content,
+          firstSeen: ts,
+        });
+      }
 
       // Compute system prompt hash
       const systemPromptHash = createHash("sha256")
