@@ -1,0 +1,12 @@
+{
+  "name": "@openclaw/pie-agent-sdk",
+  "version": "2026.3.31",
+  "private": true,
+  "description": "OpenClaw Pie inference engine integration with session KV retention",
+  "type": "module",
+  "openclaw": {
+    "extensions": [
+      "./index.ts"
+    ]
+  }
+}

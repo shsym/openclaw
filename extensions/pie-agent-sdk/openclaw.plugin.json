@@ -1,0 +1,14 @@
+{
+  "id": "pie-agent-sdk",
+  "name": "Pie Agent SDK",
+  "description": "Integrates OpenClaw with Pie inference engine for session KV retention.",
+  "providers": ["pie"],
+  "providerAuthEnvVars": {
+    "pie": ["PIE_API_KEY"]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  }
+}
