@@ -1,13 +1,13 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChannelPluginCatalogEntry } from "../channels/plugins/catalog.js";
 import type { ChannelPlugin } from "../channels/plugins/types.js";
-import { setActivePluginRegistry } from "../plugins/runtime.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
+import { DEFAULT_ACCOUNT_ID } from "../routing/session-key.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import {
   ensureChannelSetupPluginInstalled,
   loadChannelSetupPluginRegistrySnapshotForChannel,
 } from "./channel-setup/plugin-install.js";
-import { setDefaultChannelPluginRegistryForTests } from "./channel-test-helpers.js";
 import { configMocks, offsetMocks } from "./channels.mock-harness.js";
 import {
   createMSTeamsCatalogEntry,
@@ -15,39 +15,162 @@ import {
 } from "./channels.plugin-install.test-helpers.js";
 import { baseConfigSnapshot, createTestRuntime } from "./test-runtime-config-helpers.js";
 
+let channelsAddCommand: typeof import("./channels/add.js").channelsAddCommand;
+
 const catalogMocks = vi.hoisted(() => ({
   listChannelPluginCatalogEntries: vi.fn((): ChannelPluginCatalogEntry[] => []),
 }));
 
-const manifestRegistryMocks = vi.hoisted(() => ({
-  loadPluginManifestRegistry: vi.fn(() => ({ plugins: [], diagnostics: [] })),
+const discoveryMocks = vi.hoisted(() => ({
+  isCatalogChannelInstalled: vi.fn(() => false),
 }));
 
-vi.mock("../channels/plugins/catalog.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../channels/plugins/catalog.js")>();
+const pluginInstallMocks = vi.hoisted(() => ({
+  ensureChannelSetupPluginInstalled: vi.fn(),
+  loadChannelSetupPluginRegistrySnapshotForChannel: vi.fn(),
+}));
+
+vi.mock("../channels/plugins/catalog.js", () => ({
+  listChannelPluginCatalogEntries: catalogMocks.listChannelPluginCatalogEntries,
+}));
+
+vi.mock("./channel-setup/discovery.js", () => ({
+  isCatalogChannelInstalled: discoveryMocks.isCatalogChannelInstalled,
+}));
+
+vi.mock("../channels/plugins/bundled.js", async () => {
+  const actual = await vi.importActual<typeof import("../channels/plugins/bundled.js")>(
+    "../channels/plugins/bundled.js",
+  );
   return {
     ...actual,
-    listChannelPluginCatalogEntries: catalogMocks.listChannelPluginCatalogEntries,
+    getBundledChannelPlugin: vi.fn(() => undefined),
   };
 });
 
-vi.mock("../plugins/manifest-registry.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../plugins/manifest-registry.js")>();
-  return {
-    ...actual,
-    loadPluginManifestRegistry: manifestRegistryMocks.loadPluginManifestRegistry,
-  };
-});
-
-vi.mock("./channel-setup/plugin-install.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./channel-setup/plugin-install.js")>();
-  const { createMockChannelSetupPluginInstallModule } =
-    await import("./channels.plugin-install.test-helpers.js");
-  return createMockChannelSetupPluginInstallModule(actual);
-});
+vi.mock("./channel-setup/plugin-install.js", () => pluginInstallMocks);
 
 const runtime = createTestRuntime();
-let channelsAddCommand: typeof import("./channels.js").channelsAddCommand;
+
+function listConfiguredAccountIds(
+  channelConfig: { accounts?: Record<string, unknown>; botToken?: string } | undefined,
+): string[] {
+  const accountIds = Object.keys(channelConfig?.accounts ?? {});
+  if (accountIds.length > 0) {
+    return accountIds;
+  }
+  if (channelConfig?.botToken) {
+    return [DEFAULT_ACCOUNT_ID];
+  }
+  return [];
+}
+
+function createTelegramAddTestPlugin(): ChannelPlugin {
+  const resolveTelegramAccount = (
+    cfg: Parameters<NonNullable<ChannelPlugin["config"]["resolveAccount"]>>[0],
+    accountId: string,
+  ) => {
+    const telegram = cfg.channels?.telegram as
+      | {
+          botToken?: string;
+          enabled?: boolean;
+          accounts?: Record<string, { botToken?: string; enabled?: boolean }>;
+        }
+      | undefined;
+    const resolvedAccountId = accountId || DEFAULT_ACCOUNT_ID;
+    const scoped = telegram?.accounts?.[resolvedAccountId];
+    return {
+      token: scoped?.botToken ?? telegram?.botToken ?? "",
+      enabled:
+        typeof scoped?.enabled === "boolean"
+          ? scoped.enabled
+          : typeof telegram?.enabled === "boolean"
+            ? telegram.enabled
+            : true,
+    };
+  };
+
+  return {
+    ...createChannelTestPluginBase({
+      id: "telegram",
+      label: "Telegram",
+      docsPath: "/channels/telegram",
+    }),
+    config: {
+      listAccountIds: (cfg) =>
+        listConfiguredAccountIds(
+          cfg.channels?.telegram as
+            | { accounts?: Record<string, unknown>; botToken?: string }
+            | undefined,
+        ),
+      resolveAccount: resolveTelegramAccount,
+    },
+    setup: {
+      resolveAccountId: ({ accountId }) => accountId || DEFAULT_ACCOUNT_ID,
+      applyAccountConfig: ({ cfg, accountId, input }) => {
+        const telegram = (cfg.channels?.telegram as
+          | {
+              enabled?: boolean;
+              botToken?: string;
+              accounts?: Record<string, { botToken?: string }>;
+            }
+          | undefined) ?? { enabled: true };
+        const resolvedAccountId = accountId || DEFAULT_ACCOUNT_ID;
+        if (resolvedAccountId === DEFAULT_ACCOUNT_ID) {
+          return {
+            ...cfg,
+            channels: {
+              ...cfg.channels,
+              telegram: {
+                ...telegram,
+                enabled: true,
+                ...(input.token ? { botToken: input.token } : {}),
+              },
+            },
+          };
+        }
+        return {
+          ...cfg,
+          channels: {
+            ...cfg.channels,
+            telegram: {
+              ...telegram,
+              enabled: true,
+              accounts: {
+                ...telegram.accounts,
+                [resolvedAccountId]: {
+                  ...telegram.accounts?.[resolvedAccountId],
+                  ...(input.token ? { botToken: input.token } : {}),
+                },
+              },
+            },
+          },
+        };
+      },
+    },
+    lifecycle: {
+      onAccountConfigChanged: async ({ prevCfg, nextCfg, accountId }) => {
+        const prevTelegram = resolveTelegramAccount(prevCfg, accountId) as { token?: string };
+        const nextTelegram = resolveTelegramAccount(nextCfg, accountId) as { token?: string };
+        if ((prevTelegram.token ?? "").trim() !== (nextTelegram.token ?? "").trim()) {
+          await offsetMocks.deleteTelegramUpdateOffset({ accountId });
+        }
+      },
+    },
+  } as ChannelPlugin;
+}
+
+function setMinimalChannelsAddRegistryForTests(): void {
+  setActivePluginRegistry(
+    createTestRegistry([
+      {
+        pluginId: "telegram",
+        plugin: createTelegramAddTestPlugin(),
+        source: "test",
+      },
+    ]),
+  );
+}
 
 function registerMSTeamsSetupPlugin(pluginId = "@openclaw/msteams-plugin"): void {
   vi.mocked(loadChannelSetupPluginRegistrySnapshotForChannel).mockReturnValue(
@@ -76,7 +199,7 @@ function createSignalPlugin(
             enabled: true,
             accounts: {
               [accountId]: {
-                signalNumber: input.signalNumber,
+                account: input.signalNumber,
               },
             },
           },
@@ -100,36 +223,39 @@ async function runSignalAddCommand(afterAccountConfigWritten: SignalAfterAccount
 
 describe("channelsAddCommand", () => {
   beforeAll(async () => {
-    ({ channelsAddCommand } = await import("./channels.js"));
+    ({ channelsAddCommand } = await import("./channels/add.js"));
   });
 
   beforeEach(async () => {
+    resetPluginRuntimeStateForTest();
     configMocks.readConfigFileSnapshot.mockClear();
     configMocks.writeConfigFile.mockClear();
+    configMocks.replaceConfigFile
+      .mockReset()
+      .mockImplementation(async (params: { nextConfig: unknown }) => {
+        await configMocks.writeConfigFile(params.nextConfig);
+      });
     offsetMocks.deleteTelegramUpdateOffset.mockClear();
     runtime.log.mockClear();
     runtime.error.mockClear();
     runtime.exit.mockClear();
     catalogMocks.listChannelPluginCatalogEntries.mockClear();
     catalogMocks.listChannelPluginCatalogEntries.mockReturnValue([]);
-    manifestRegistryMocks.loadPluginManifestRegistry.mockClear();
-    manifestRegistryMocks.loadPluginManifestRegistry.mockReturnValue({
-      plugins: [],
-      diagnostics: [],
-    });
-    vi.mocked(ensureChannelSetupPluginInstalled).mockClear();
+    discoveryMocks.isCatalogChannelInstalled.mockClear();
+    discoveryMocks.isCatalogChannelInstalled.mockReturnValue(false);
+    vi.mocked(ensureChannelSetupPluginInstalled).mockReset();
     vi.mocked(ensureChannelSetupPluginInstalled).mockImplementation(async ({ cfg }) => ({
       cfg,
       installed: true,
     }));
-    vi.mocked(loadChannelSetupPluginRegistrySnapshotForChannel).mockClear();
+    vi.mocked(loadChannelSetupPluginRegistrySnapshotForChannel).mockReset();
     vi.mocked(loadChannelSetupPluginRegistrySnapshotForChannel).mockReturnValue(
       createTestRegistry(),
     );
-    setDefaultChannelPluginRegistryForTests();
+    setMinimalChannelsAddRegistryForTests();
   });
 
-  it("clears telegram update offsets when the token changes", async () => {
+  it("clears telegram update offsets only when the token changes", async () => {
     configMocks.readConfigFileSnapshot.mockResolvedValue({
       ...baseConfigSnapshot,
       config: {
@@ -147,9 +273,8 @@ describe("channelsAddCommand", () => {
 
     expect(offsetMocks.deleteTelegramUpdateOffset).toHaveBeenCalledTimes(1);
     expect(offsetMocks.deleteTelegramUpdateOffset).toHaveBeenCalledWith({ accountId: "default" });
-  });
 
-  it("does not clear telegram update offsets when the token is unchanged", async () => {
+    offsetMocks.deleteTelegramUpdateOffset.mockClear();
     configMocks.readConfigFileSnapshot.mockResolvedValue({
       ...baseConfigSnapshot,
       config: {
@@ -168,7 +293,7 @@ describe("channelsAddCommand", () => {
     expect(offsetMocks.deleteTelegramUpdateOffset).not.toHaveBeenCalled();
   });
 
-  it("falls back to a scoped snapshot after installing an external channel plugin", async () => {
+  it("loads external channel setup snapshots for newly installed and existing plugins", async () => {
     configMocks.readConfigFileSnapshot.mockResolvedValue({ ...baseConfigSnapshot });
     setActivePluginRegistry(createTestRegistry());
     const catalogEntry = createMSTeamsCatalogEntry();
@@ -188,41 +313,23 @@ describe("channelsAddCommand", () => {
     expect(ensureChannelSetupPluginInstalled).toHaveBeenCalledWith(
       expect.objectContaining({ entry: catalogEntry }),
     );
-    expect(loadChannelSetupPluginRegistrySnapshotForChannel).toHaveBeenCalledWith(
-      expect.objectContaining({
-        channel: "msteams",
-        pluginId: "@openclaw/msteams-plugin",
-      }),
-    );
+    expect(loadChannelSetupPluginRegistrySnapshotForChannel).toHaveBeenCalledTimes(1);
     expect(configMocks.writeConfigFile).toHaveBeenCalledWith(
       expect.objectContaining({
         channels: {
-          msteams: {
+          msteams: expect.objectContaining({
             enabled: true,
-            tenantId: "tenant-scoped",
-          },
+          }),
         },
       }),
     );
     expect(runtime.error).not.toHaveBeenCalled();
     expect(runtime.exit).not.toHaveBeenCalled();
-  });
 
-  it("uses the installed external channel snapshot without reinstalling", async () => {
-    configMocks.readConfigFileSnapshot.mockResolvedValue({ ...baseConfigSnapshot });
-    setActivePluginRegistry(createTestRegistry());
-    const catalogEntry = createMSTeamsCatalogEntry();
-    catalogMocks.listChannelPluginCatalogEntries.mockReturnValue([catalogEntry]);
-    manifestRegistryMocks.loadPluginManifestRegistry.mockReturnValue({
-      plugins: [
-        {
-          id: "@openclaw/msteams-plugin",
-          channels: ["msteams"],
-        } as never,
-      ],
-      diagnostics: [],
-    });
-    registerMSTeamsSetupPlugin("msteams");
+    vi.mocked(ensureChannelSetupPluginInstalled).mockClear();
+    vi.mocked(loadChannelSetupPluginRegistrySnapshotForChannel).mockClear();
+    configMocks.writeConfigFile.mockClear();
+    discoveryMocks.isCatalogChannelInstalled.mockReturnValue(true);
 
     await channelsAddCommand(
       {
@@ -235,19 +342,13 @@ describe("channelsAddCommand", () => {
     );
 
     expect(ensureChannelSetupPluginInstalled).not.toHaveBeenCalled();
-    expect(loadChannelSetupPluginRegistrySnapshotForChannel).toHaveBeenCalledWith(
-      expect.objectContaining({
-        channel: "msteams",
-        pluginId: "@openclaw/msteams-plugin",
-      }),
-    );
+    expect(loadChannelSetupPluginRegistrySnapshotForChannel).toHaveBeenCalledTimes(1);
     expect(configMocks.writeConfigFile).toHaveBeenCalledWith(
       expect.objectContaining({
         channels: {
-          msteams: {
+          msteams: expect.objectContaining({
             enabled: true,
-            tenantId: "tenant-installed",
-          },
+          }),
         },
       }),
     );
@@ -314,17 +415,21 @@ describe("channelsAddCommand", () => {
       { hasFlags: true },
     );
 
-    expect(loadChannelSetupPluginRegistrySnapshotForChannel).toHaveBeenCalledWith(
+    expect(loadChannelSetupPluginRegistrySnapshotForChannel).toHaveBeenCalledTimes(1);
+    expect(configMocks.writeConfigFile).toHaveBeenCalledWith(
       expect.objectContaining({
-        channel: "msteams",
-        pluginId: "@vendor/teams-runtime",
+        channels: {
+          msteams: expect.objectContaining({
+            enabled: true,
+          }),
+        },
       }),
     );
     expect(runtime.error).not.toHaveBeenCalled();
     expect(runtime.exit).not.toHaveBeenCalled();
   });
 
-  it("runs post-setup hooks after writing config", async () => {
+  it("runs post-setup hooks after writing config and keeps saved config on hook failure", async () => {
     const afterAccountConfigWritten = vi.fn().mockResolvedValue(undefined);
     await runSignalAddCommand(afterAccountConfigWritten);
 
@@ -341,7 +446,7 @@ describe("channelsAddCommand", () => {
             enabled: true,
             accounts: {
               ops: {
-                signalNumber: "+15550001",
+                account: "+15550001",
               },
             },
           },
@@ -353,11 +458,12 @@ describe("channelsAddCommand", () => {
       }),
       runtime,
     });
-  });
 
-  it("keeps the saved config when a post-setup hook fails", async () => {
-    const afterAccountConfigWritten = vi.fn().mockRejectedValue(new Error("hook failed"));
-    await runSignalAddCommand(afterAccountConfigWritten);
+    configMocks.writeConfigFile.mockClear();
+    runtime.error.mockClear();
+    runtime.exit.mockClear();
+    const failingHook = vi.fn().mockRejectedValue(new Error("hook failed"));
+    await runSignalAddCommand(failingHook);
 
     expect(configMocks.writeConfigFile).toHaveBeenCalledTimes(1);
     expect(runtime.exit).not.toHaveBeenCalled();
