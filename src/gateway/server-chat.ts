@@ -724,7 +724,11 @@ export function createAgentEventHandler({
     }
     const now = Date.now();
     const last = chatRunState.deltaSentAt.get(clientRunId) ?? 0;
-    if (now - last < 150) {
+    // Coalesce deltas within one animation frame (~16 ms) so fast models
+    // render smoothly without hammering WebSocket subscribers. The previous
+    // 150 ms gate dropped every mid-stream delta for sub-150 ms streams,
+    // leaving clients reliant on the pre-final flush alone.
+    if (now - last < 16) {
       return;
     }
     chatRunState.deltaSentAt.set(clientRunId, now);
@@ -815,8 +819,8 @@ export function createAgentEventHandler({
   ) => {
     const { text, shouldSuppressSilent } = resolveBufferedChatTextState(clientRunId, sourceRunId);
     // Flush any throttled delta so streaming clients receive the complete text
-    // before the final event. The 150 ms throttle in emitChatDelta may have
-    // suppressed the most recent chunk, leaving the client with stale text.
+    // before the final event. The frame-level throttle in emitChatDelta may
+    // have suppressed the most recent chunk, leaving the client with stale text.
     // Only flush if the buffer has grown since the last broadcast to avoid duplicates.
     flushBufferedChatDeltaIfNeeded(sessionKey, clientRunId, sourceRunId, seq);
     chatRunState.deltaLastBroadcastLen.delete(clientRunId);

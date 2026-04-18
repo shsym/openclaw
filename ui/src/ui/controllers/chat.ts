@@ -474,3 +474,44 @@ export function handleChatEvent(state: ChatState, payload?: ChatEventPayload) {
   }
   return payload.state;
 }
+
+// Snapshot the trailing assistant message so the post-tool history reload can
+// restore it if the gateway hasn't persisted the just-finalized assistant
+// message yet. Without this, loadChatHistory clobbers chatMessages with a
+// server list that ends at the tool-result row, and the final bubble vanishes.
+export function captureTrailingAssistantMessage(messages: unknown[]): unknown {
+  if (messages.length === 0) {
+    return null;
+  }
+  const last = messages[messages.length - 1];
+  if (!last || typeof last !== "object") {
+    return null;
+  }
+  if ((last as { role?: unknown }).role !== "assistant") {
+    return null;
+  }
+  const text = extractText(last);
+  if (typeof text !== "string" || !text.trim()) {
+    return null;
+  }
+  return last;
+}
+
+export function restoreTrailingAssistantMessageIfMissing(
+  state: ChatState,
+  snapshot: unknown,
+): void {
+  const snapshotText = extractText(snapshot);
+  if (typeof snapshotText !== "string" || !snapshotText.trim()) {
+    return;
+  }
+  const messages = state.chatMessages;
+  const last = messages.length > 0 ? messages[messages.length - 1] : null;
+  if (last && typeof last === "object" && (last as { role?: unknown }).role === "assistant") {
+    const historyText = extractText(last);
+    if (typeof historyText === "string" && historyText === snapshotText) {
+      return;
+    }
+  }
+  state.chatMessages = [...messages, snapshot];
+}

@@ -24,8 +24,10 @@ import {
   type AssistantIdentityState,
 } from "./controllers/assistant-identity.ts";
 import {
-  loadChatHistory,
+  captureTrailingAssistantMessage,
   handleChatEvent,
+  loadChatHistory,
+  restoreTrailingAssistantMessageIfMissing,
   type ChatEventPayload,
   type ChatState,
 } from "./controllers/chat.ts";
@@ -381,9 +383,16 @@ function handleTerminalChatEvent(
   // replace the now-cleared streaming state.
   if (hadToolEvents && state === "final") {
     const completedRunId = runId ?? null;
-    void loadChatHistory(host as unknown as ChatState).finally(() => {
+    const chatHost = host as unknown as ChatState;
+    // handleChatEvent has already appended the final assistant message; snapshot
+    // it so we can restore it if the gateway hasn't persisted it to history yet.
+    const trailingAssistantMessage = captureTrailingAssistantMessage(chatHost.chatMessages);
+    void loadChatHistory(chatHost).finally(() => {
       if (completedRunId && host.chatRunId && host.chatRunId !== completedRunId) {
         return;
+      }
+      if (trailingAssistantMessage) {
+        restoreTrailingAssistantMessageIfMissing(chatHost, trailingAssistantMessage);
       }
       resetToolStream(toolHost);
       flushQueue();
